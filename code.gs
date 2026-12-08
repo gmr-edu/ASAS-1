@@ -1,190 +1,257 @@
 /**
- * BACKEND GOOGLE APPS SCRIPT (Code.gs)
- * ASAS Ganjil Kelas IV (2026/2027) - SD Islam Hidayatullah Taman Hudaya Martapura
- * Menyimpan hasil kuis siswa lintas perangkat ke Google Sheets & menyinkronkan ke Portal Guru.
+ * =========================================================================
+ * GOOGLE APPS SCRIPT BACKEND — KUIS ASAS 1 (KELAS 4 SD)
+ * - Menyajikan antarmuka web melalui doGet() (file HTML: index)
+ * - Menyimpan/memperbarui hasil siswa via doPost() ke Google Spreadsheet
+ * - Mengambil data hasil seluruh siswa via doGet(?action=getResults)
+ * =========================================================================
  */
 
-const SHEET_REKAP = 'Rekap_Nilai_ASAS';
-const SHEET_DETAIL = 'Detail_TP_ASAS';
+const SHEET_NAME = 'Rekap_ASAS1_Kelas4';
+const WEB_APP_URL = 'https://script.google.com/macros/s/AKfycbwR286eF7J8-zTmw3UuyDCAtirfrs6s3p1vnvwKRVam4MnL9Lq2P9VNweb9k8Cs0KPZ/exec';
 
-const SUBJECT_KEYS = ['bi', 'ipas', 'mtk', 'pancasila', 'seni', 'pjok'];
-const SUBJECT_LABELS = {
-  bi: 'Bahasa Indonesia',
-  ipas: 'IPAS',
-  mtk: 'Matematika',
-  pancasila: 'Pendidikan Pancasila',
-  seni: 'Seni Rupa',
-  pjok: 'PJOK'
-};
-
-const STUDENTS = [
-  "Ahmad Rizkianor", "Arsyila Romeesa Farzana", "Fadhil Abbas", "Ibrahim Amjad Assegaf",
-  "Ikhwan Faris", "Khanza Azkiya", "Nur Amira Najmi", "Maulida Fitria",
-  "Muhammad Abidzar Alghifari", "Muhammad Aliff Ali", "Muhammad Arya", "Muhammad Ashim",
-  "Muhammad Husin Al Ghojali", "Muhammad Nauval Setiawan", "Muhammad Nizam Akbar",
-  "Muhammad Rezky Firdaus", "Muhammad Risky", "Muhammad Wafi", "Naina Faira",
-  "Novita Syaifi", "Nur Asyifa", "Purnama Inayah", "Sa'da Alifa", "Siti Fatimah",
-  "Syarifah Haibatul Azizah", "Ulvi Aidi Ariani", "Uswatun Hasanah", "Vanya Nazila"
-];
-
-function doGet(e) {
-  const action = (e && e.parameter && e.parameter.action) ? e.parameter.action : 'getAll';
-  if (action === 'getAll') {
-    return jsonResponse(getAllResults());
-  }
-  return jsonResponse({ status: 'ok', message: 'API ASAS Kelas IV Aktif' });
-}
-
-function doPost(e) {
-  const lock = LockService.getScriptLock();
+/**
+ * Mengambil atau membuat sheet rekap hasil siswa kelas 4 di Spreadsheet aktif.
+ * Jika gagal mengakses Spreadsheet aktif, melempar pesan error yang jelas.
+ */
+function getOrCreateRecapSheet() {
   try {
-    lock.waitLock(15000);
-    const body = JSON.parse(e.postData.contents);
-    const action = body.action || 'submitQuiz';
+    const ss = SpreadsheetApp.getActiveSpreadsheet();
+    if (!ss) {
+      throw new Error('Spreadsheet aktif tidak ditemukan. Pastikan skrip terikat pada Google Spreadsheet.');
+    }
 
-    if (action === 'submitQuiz') {
-      const saved = saveStudentResult(body);
-      return jsonResponse({ status: 'ok', data: saved });
+    let sheet = ss.getSheetByName(SHEET_NAME);
+    if (!sheet) {
+      sheet = ss.insertSheet(SHEET_NAME);
+      const headers = [
+        'Timestamp',
+        'No Absen',
+        'Nama Siswa',
+        'IPAS',
+        'Matematika',
+        'Pendidikan Pancasila',
+        'Seni Rupa',
+        'PJOK',
+        'Bahasa Indonesia',
+        'Rata-Rata Umum',
+        'Detail JSON'
+      ];
+      sheet.appendRow(headers);
+      sheet.setFrozenRows(1);
+      sheet.getRange(1, 1, 1, headers.length)
+        .setFontWeight('bold')
+        .setBackground('#ECFDF5')
+        .setFontColor('#065F46');
     }
-    if (action === 'resetAll') {
-      if (body.password !== 'Tahura*1028') {
-        return jsonResponse({ status: 'error', message: 'Password salah' });
-      }
-      resetSheets();
-      return jsonResponse({ status: 'ok', message: 'Semua data berhasil direset' });
-    }
-    return jsonResponse({ status: 'error', message: 'Aksi tidak dikenali' });
+
+    return sheet;
   } catch (err) {
-    return jsonResponse({ status: 'error', message: err.toString() });
-  } finally {
-    lock.releaseLock();
+    throw new Error('Gagal menyiapkan sheet rekap: ' + err.message);
   }
 }
 
-function getOrCreateSheets() {
-  const ss = SpreadsheetApp.getActiveSpreadsheet();
-  let shRekap = ss.getSheetByName(SHEET_REKAP);
-  if (!shRekap) {
-    shRekap = ss.insertSheet(SHEET_REKAP);
-    const headers = [
-      'No', 'Nama Siswa', 'Bahasa Indonesia', 'IPAS', 'Matematika',
-      'Pendidikan Pancasila', 'Seni Rupa', 'PJOK', 'Rata-Rata Keseluruhan', 'Terakhir Update'
-    ];
-    shRekap.getRange(1, 1, 1, headers.length).setValues([headers]).setFontWeight('bold').setBackground('#064e3b').setFontColor('#ffffff');
-    const rows = STUDENTS.map((name, idx) => [idx + 1, name, '', '', '', '', '', '', '', '']);
-    shRekap.getRange(2, 1, rows.length, headers.length).setValues(rows);
-    shRekap.setFrozenRows(1);
-    shRekap.autoResizeColumns(1, headers.length);
-  }
-
-  let shDetail = ss.getSheetByName(SHEET_DETAIL);
-  if (!shDetail) {
-    shDetail = ss.insertSheet(SHEET_DETAIL);
-    const headersDetail = [
-      'Timestamp', 'Nama Siswa', 'Kode Mapel', 'Mata Pelajaran',
-      'Benar', 'Total Soal', 'Nilai Akhir Mapel', 'Rincian Nilai Per TP (JSON)'
-    ];
-    shDetail.getRange(1, 1, 1, headersDetail.length).setValues([headersDetail]).setFontWeight('bold').setBackground('#065f46').setFontColor('#ffffff');
-    shDetail.setFrozenRows(1);
-    shDetail.autoResizeColumns(1, headersDetail.length);
-  }
-
-  return { ss, shRekap, shDetail };
-}
-
-function saveStudentResult(payload) {
-  const { shRekap, shDetail } = getOrCreateSheets();
-  const studentName = String(payload.studentName || '').trim();
-  const subjectKey = String(payload.subjectKey || '').trim();
-  const subjectName = SUBJECT_LABELS[subjectKey] || payload.subjectName || subjectKey;
-  const finalScore = Number(payload.finalScore || 0);
-  const correctCount = Number(payload.correctCount || 0);
-  const totalQuestions = Number(payload.totalQuestions || 40);
-  const tpBreakdown = payload.tpBreakdown || [];
-  const timestamp = Utilities.formatDate(new Date(), 'Asia/Makassar', 'dd/MM/yyyy HH:mm:ss') + ' WITA';
-
-  // 1. Update atau tambah baris di Detail_TP_ASAS
-  const detailData = shDetail.getDataRange().getValues();
-  let foundDetailRow = -1;
-  for (let i = 1; i < detailData.length; i++) {
-    if (String(detailData[i][1]).trim() === studentName && String(detailData[i][2]).trim() === subjectKey) {
-      foundDetailRow = i + 1;
-      break;
+/**
+ * Menangani permintaan HTTP GET:
+ * - ?action=getResults -> mengembalikan daftar hasil siswa dalam format JSON
+ * - Tanpa parameter -> mengembalikan halaman HTML ('index') untuk Web App
+ */
+function doGet(e) {
+  try {
+    const params = (e && e.parameter) || {};
+    if (params.action === 'getResults') {
+      const results = readSavedResults_();
+      return ContentService
+        .createTextOutput(JSON.stringify({
+          status: 'ok',
+          webAppUrl: WEB_APP_URL,
+          total: results.length,
+          results: results
+        }))
+        .setMimeType(ContentService.MimeType.JSON);
     }
-  }
-  const detailRowValues = [
-    timestamp, studentName, subjectKey, subjectName,
-    correctCount, totalQuestions, finalScore, JSON.stringify(tpBreakdown)
-  ];
-  if (foundDetailRow > 0) {
-    shDetail.getRange(foundDetailRow, 1, 1, detailRowValues.length).setValues([detailRowValues]);
-  } else {
-    shDetail.appendRow(detailRowValues);
-  }
 
-  // 2. Update matriks Rekap_Nilai_ASAS
-  const rekapData = shRekap.getDataRange().getValues();
-  const colIndex = SUBJECT_KEYS.indexOf(subjectKey) + 3; // Kolom C = 3
-  let foundRekapRow = -1;
-  for (let i = 1; i < rekapData.length; i++) {
-    if (String(rekapData[i][1]).trim() === studentName) {
-      foundRekapRow = i + 1;
-      break;
-    }
+    return HtmlService
+      .createHtmlOutputFromFile('index')
+      .setTitle('Kuis ASAS 1')
+      .setXFrameOptionsMode(HtmlService.XFrameOptionsMode.ALLOWALL)
+      .addMetaTag('viewport', 'width=device-width, initial-scale=1.0');
+  } catch (err) {
+    return ContentService
+      .createTextOutput(JSON.stringify({
+        status: 'error',
+        message: err.message
+      }))
+      .setMimeType(ContentService.MimeType.JSON);
   }
-  if (foundRekapRow === -1) {
-    foundRekapRow = shRekap.getLastRow() + 1;
-    shRekap.getRange(foundRekapRow, 1, 1, 2).setValues([[foundRekapRow - 1, studentName]]);
-  }
-
-  if (colIndex >= 3) {
-    shRekap.getRange(foundRekapRow, colIndex).setValue(finalScore);
-  }
-
-  // Hitung rata-rata seluruh mapel yang sudah dikerjakan
-  const rowVals = shRekap.getRange(foundRekapRow, 3, 1, SUBJECT_KEYS.length).getValues()[0];
-  const validScores = rowVals.filter(v => v !== '' && v !== null && !isNaN(Number(v))).map(Number);
-  const overallAvg = validScores.length > 0
-    ? Math.round((validScores.reduce((a, b) => a + b, 0) / validScores.length) * 100) / 100
-    : '';
-  shRekap.getRange(foundRekapRow, 9).setValue(overallAvg);
-  shRekap.getRange(foundRekapRow, 10).setValue(timestamp);
-
-  return { studentName, subjectKey, finalScore, timestamp };
 }
 
-function getAllResults() {
-  const { shDetail } = getOrCreateSheets();
-  const data = shDetail.getDataRange().getValues();
-  const results = {};
+/**
+ * Menangani permintaan HTTP POST untuk menyimpan hasil akhir siswa per mapel & per TP.
+ */
+function doPost(e) {
+  try {
+    if (!e || !e.postData || !e.postData.contents) {
+      throw new Error('Data permintaan POST kosong.');
+    }
 
-  for (let i = 1; i < data.length; i++) {
-    const [timestamp, studentName, subjectKey, subjectName, correctCount, totalQuestions, finalScore, tpJson] = data[i];
-    if (!studentName || !subjectKey) continue;
-    if (!results[studentName]) results[studentName] = {};
-    let parsedTp = [];
+    let payload;
     try {
-      parsedTp = JSON.parse(tpJson || '[]');
-    } catch (e) {
-      parsedTp = [];
+      payload = JSON.parse(e.postData.contents);
+    } catch (parseErr) {
+      throw new Error('Format JSON pada payload tidak valid: ' + parseErr.message);
     }
-    results[studentName][subjectKey] = {
-      timestamp,
-      subjectName,
-      correctCount: Number(correctCount),
-      totalQuestions: Number(totalQuestions),
-      finalScore: Number(finalScore),
-      tpBreakdown: parsedTp
-    };
+
+    const savedRecord = upsertStudentResult_(payload);
+
+    return ContentService
+      .createTextOutput(JSON.stringify({
+        status: 'ok',
+        webAppUrl: WEB_APP_URL,
+        message: 'Hasil siswa berhasil disimpan ke Spreadsheet.',
+        record: savedRecord
+      }))
+      .setMimeType(ContentService.MimeType.JSON);
+  } catch (err) {
+    return ContentService
+      .createTextOutput(JSON.stringify({
+        status: 'error',
+        message: err.message
+      }))
+      .setMimeType(ContentService.MimeType.JSON);
   }
-  return { status: 'ok', results };
 }
 
-function resetSheets() {
-  const ss = SpreadsheetApp.getActiveSpreadsheet();
-  const s1 = ss.getSheetByName(SHEET_REKAP);
-  const s2 = ss.getSheetByName(SHEET_DETAIL);
-  if (s1) ss.deleteSheet(s1);
-  if (s2) ss.deleteSheet(s2);
-  getOrCreateSheets();
+/**
+ * Membaca seluruh baris rekap hasil siswa dari sheet dan mengonversinya menjadi objek terstruktur.
+ */
+function readSavedResults_() {
+  const sheet = getOrCreateRecapSheet();
+  const lastRow = sheet.getLastRow();
+  if (lastRow <= 1) {
+    return [];
+  }
+
+  const values = sheet.getRange(2, 1, lastRow - 1, 11).getValues();
+  return values.map((row) => {
+    let parsedDetail = {};
+    if (row[10]) {
+      try {
+        parsedDetail = JSON.parse(row[10]);
+      } catch (err) {
+        parsedDetail = {};
+      }
+    }
+
+    const no = String(row[1] || '-').trim();
+    const name = String(row[2] || '').trim();
+    const key = `${no.toLowerCase()}|${name.toLowerCase()}`;
+
+    return {
+      key: key,
+      updatedAt: String(row[0] || ''),
+      no: no,
+      name: name,
+      subjectScores: {
+        ipas: Number(row[3] || 0),
+        matematika: Number(row[4] || 0),
+        pancasila: Number(row[5] || 0),
+        seni: Number(row[6] || 0),
+        pjok: Number(row[7] || 0),
+        bahasa: Number(row[8] || 0)
+      },
+      grandAvg: Number(row[9] || 0),
+      answers: parsedDetail.answers || {},
+      tpBreakdown: parsedDetail.tpBreakdown || {}
+    };
+  }).filter((item) => item.name !== '');
+}
+
+/**
+ * Memperbarui baris jika siswa sudah tercatat (berdasarkan No Absen + Nama Siswa),
+ * atau menambahkan baris baru jika belum ada.
+ */
+function upsertStudentResult_(payload) {
+  if (!payload || typeof payload !== 'object') {
+    throw new Error('Payload hasil siswa tidak valid.');
+  }
+
+  const sheet = getOrCreateRecapSheet();
+  const no = String(payload.no || '-').trim();
+  const name = String(payload.name || '').trim();
+
+  if (!name) {
+    throw new Error('Nama siswa wajib diisi sebelum menyimpan hasil.');
+  }
+
+  const scores = payload.subjectScores || {};
+  const ipas = Number(scores.ipas || 0);
+  const matematika = Number(scores.matematika || 0);
+  const pancasila = Number(scores.pancasila || 0);
+  const seni = Number(scores.seni || 0);
+  const pjok = Number(scores.pjok || 0);
+  const bahasa = Number(scores.bahasa || 0);
+
+  const grandAvg = payload.grandAvg !== undefined
+    ? Number(payload.grandAvg)
+    : Number(((ipas + matematika + pancasila + seni + pjok + bahasa) / 6).toFixed(2));
+
+  const timeZone = Session.getScriptTimeZone() || 'Asia/Makassar';
+  const timestampStr = Utilities.formatDate(new Date(), timeZone, 'dd/MM/yyyy HH:mm:ss');
+
+  const detailJson = JSON.stringify({
+    answers: payload.answers || {},
+    tpBreakdown: payload.tpBreakdown || {}
+  });
+
+  const rowData = [
+    timestampStr,
+    no,
+    name,
+    ipas,
+    matematika,
+    pancasila,
+    seni,
+    pjok,
+    bahasa,
+    grandAvg,
+    detailJson
+  ];
+
+  const lastRow = sheet.getLastRow();
+  let matchedRowIndex = -1;
+
+  if (lastRow > 1) {
+    const existing = sheet.getRange(2, 2, lastRow - 1, 2).getValues();
+    for (let i = 0; i < existing.length; i++) {
+      const exNo = String(existing[i][0] || '').trim().toLowerCase();
+      const exName = String(existing[i][1] || '').trim().toLowerCase();
+      if (exNo === no.toLowerCase() && exName === name.toLowerCase()) {
+        matchedRowIndex = i + 2;
+        break;
+      }
+    }
+  }
+
+  if (matchedRowIndex > 0) {
+    sheet.getRange(matchedRowIndex, 1, 1, rowData.length).setValues([rowData]);
+  } else {
+    sheet.appendRow(rowData);
+  }
+
+  return {
+    key: `${no.toLowerCase()}|${name.toLowerCase()}`,
+    updatedAt: timestampStr,
+    no: no,
+    name: name,
+    subjectScores: {
+      ipas: ipas,
+      matematika: matematika,
+      pancasila: pancasila,
+      seni: seni,
+      pjok: pjok,
+      bahasa: bahasa
+    },
+    grandAvg: grandAvg
+  };
 }
